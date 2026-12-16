@@ -17,7 +17,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const prismaMock = vi.hoisted(() => ({
   hojaConteo: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
   producto: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
-  conteo: { upsert: vi.fn(), createMany: vi.fn() },
+  conteo: { upsert: vi.fn(), createMany: vi.fn(), findUnique: vi.fn() },
   registroAuditoria: { create: vi.fn() },
   $transaction: vi.fn(),
 }));
@@ -55,7 +55,12 @@ beforeEach(() => {
   prismaMock.producto.findMany.mockResolvedValue([]);
   prismaMock.conteo.upsert.mockResolvedValue({ productoId: 51, ...CONTEO });
   prismaMock.conteo.createMany.mockResolvedValue({ count: 0 });
-  prismaMock.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops));
+  prismaMock.$transaction.mockImplementation(async (arg: unknown) =>
+    typeof arg === 'function' ? (arg as (tx: typeof prismaMock) => unknown)(prismaMock) : Promise.all(arg as unknown[]),
+  );
+  // La hoja no estaba finalizada: la escritura condicional cambia una fila.
+  prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 1 });
+  prismaMock.conteo.findUnique.mockResolvedValue(null);
 });
 
 describe('idempotencia: la cola offline reintenta y no puede duplicar', () => {
@@ -109,8 +114,14 @@ describe('idempotencia: la cola offline reintenta y no puede duplicar', () => {
 });
 
 describe('una hoja finalizada es inmutable', () => {
-  it('rechaza el conteo con 409, no con 400', async () => {
+  /** La escritura condicional no encuentra la hoja abierta: ya estaba finalizada. */
+  function yaFinalizada(): void {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('finalizada'));
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 0 });
+  }
+
+  it('rechaza el conteo con 409, no con 400', async () => {
+    yaFinalizada();
 
     const error = await guardarConteo(CONTADOR, 7, 51, CONTEO).catch((e) => e);
 
@@ -123,13 +134,67 @@ describe('una hoja finalizada es inmutable', () => {
   });
 
   it('y no escribe NADA cuando rechaza', async () => {
-    prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('finalizada'));
+    yaFinalizada();
 
     await guardarConteo(CONTADOR, 7, 51, CONTEO).catch(() => undefined);
 
     expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
     expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('la escritura es condicional: solo toca la hoja si NO está finalizada', async () => {
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('pendiente'));
+
+    await guardarConteo(CONTADOR, 7, 51, CONTEO);
+
+    expect(prismaMock.hojaConteo.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, estado: { not: 'finalizada' } },
+      data: { estado: 'en_proceso', sync: 'sincronizado' },
+    });
+  });
+
+  it('carrera: leyó "en proceso" pero un finalizar entró antes de escribir -> 409, no reabre la hoja', async () => {
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('en_proceso'));
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 0 });
+
+    const error = await guardarConteo(CONTADOR, 7, 51, CONTEO).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Conflicto);
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('el reintento IDÉNTICO de la cola sobre la hoja ya finalizada responde lo guardado, sin escribir', async () => {
+    yaFinalizada();
+    // Lo guardado es el mismo conteo, con las lineas en otro orden.
+    prismaMock.conteo.findUnique.mockResolvedValue({
+      productoId: 51,
+      sueltas: 5,
+      confirmadoPorEscaner: true,
+      contadoEn: new Date('2026-09-03T10:00:00.000Z'),
+      empaques: [{ empaqueNombre: 'Plancha', cantidad: 2 }],
+    });
+
+    const r = await guardarConteo(CONTADOR, 7, 51, CONTEO);
+
+    expect(r.estadoHoja).toBe('finalizada');
+    expect(r.total).toBe(2 * 24 + 5);
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('un conteo DISTINTO al guardado sobre la hoja finalizada sigue siendo 409', async () => {
+    yaFinalizada();
+    prismaMock.conteo.findUnique.mockResolvedValue({
+      productoId: 51,
+      sueltas: 4,
+      confirmadoPorEscaner: true,
+      contadoEn: new Date('2026-09-03T10:00:00.000Z'),
+      empaques: [{ empaqueNombre: 'Plancha', cantidad: 2 }],
+    });
+
+    const error = await guardarConteo(CONTADOR, 7, 51, CONTEO).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Conflicto);
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
   });
 });
 

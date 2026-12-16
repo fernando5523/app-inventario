@@ -442,39 +442,6 @@ export async function guardarConteo(
     asignadoA2Id: hoja.asignadoA2Id,
   });
 
-  /**
-   * UNA HOJA FINALIZADA ES INMUTABLE. Decision del cliente: se corrige
-   * mientras no este finalizada, despues no.
-   *
-   * 409 y no 400 a proposito: el dato que mando el telefono NO esta mal --
-   * puede ser un conteo perfectamente valido que quedo en la cola offline y
-   * llego tarde, despues de que alguien finalizara la hoja. Es un CONFLICTO
-   * de estado, no un error de forma, y la app necesita distinguirlos para
-   * decidir que hacer con un conteo que ya tenia guardado local y el servidor
-   * rechaza (ver backend/README.md).
-   */
-  if (hoja.estado === 'finalizada') {
-    /**
-     * EL TEXTO CAMBIO PORQUE LA REGLA CAMBIO A MEDIAS.
-     *
-     * Decia "no se puede corregir el conteo" y eso ya es falso: el
-     * Coordinador y el Auditor SI pueden, por
-     * `PATCH /:id/conteos/:productoId/corregir`, con la hoja finalizada
-     * incluida (decision del cliente). Lo que sigue cerrado es ESTA puerta
-     * -- la de quien cuenta en la gondola --, y sigue cerrada por lo mismo de
-     * siempre: una hoja finalizada es un hecho declarado por quien la conto, y
-     * un conteo que llega tarde de la cola offline no puede reabrirla en
-     * silencio.
-     *
-     * Decir "no se puede" a secas mandaba a la persona equivocada a dar la
-     * vuelta larga: el mensaje ahora dice quien SI puede.
-     */
-    throw new Conflicto(
-      'La hoja ya está finalizada: quien contó no puede seguir cargando en ella. ' +
-        'Si hay un valor mal cargado, el Coordinador o el Auditor pueden corregirlo dejando el motivo.',
-    );
-  }
-
   const producto = await prisma.producto.findFirst({
     where: { id: productoId, hojaId },
     select: { id: true, empaques: { select: { nombre: true, factor: true } } },
@@ -507,24 +474,86 @@ export async function guardarConteo(
    * un delta. Corregir "me equivoque, era 1 caja no 2" no puede dejar
    * lineas viejas huerfanas.
    */
-  const [conteo] = await prisma.$transaction([
-    prisma.conteo.upsert({
+  /**
+   * UNA HOJA FINALIZADA ES INMUTABLE, y se comprueba EN LA ESCRITURA, no con
+   * la lectura de arriba: entre leer "no finalizada" y escribir, un
+   * `finalizar` puede colarse, y un `update` sin condicion reabria la hoja
+   * (volvia a `en_proceso`) con un conteo tardio adentro. El `updateMany`
+   * condicional toma el candado de la fila de la hoja: o este conteo entra
+   * antes que el `finalizar` (que lo vera al contar los sin conteo), o
+   * encuentra la hoja ya finalizada y no escribe nada.
+   */
+  const resultado = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.hojaConteo.updateMany({
+      where: { id: hojaId, estado: { not: 'finalizada' } },
+      data: { estado: estadoTrasContar(hoja.estado), sync: 'sincronizado' },
+    });
+    if (count === 0) {
+      /**
+       * EL REINTENTO IDENTICO NO ES UN CONFLICTO. La cola del telefono
+       * reintenta cuando no le llego la respuesta; si el conteo SI se guardo
+       * y despues la hoja se finalizo, ese reintento dice exactamente lo que
+       * ya esta guardado. Un 409 lo dejaria en `error` para siempre por algo
+       * que ya se cumplio (mismo criterio que `finalizar` dos veces). Se
+       * responde lo guardado, sin escribir. Un conteo DISTINTO si es un 409.
+       */
+      const guardado = await tx.conteo.findUnique({
+        where: { hojaId_productoId: { hojaId, productoId } },
+        include: { empaques: true },
+      });
+      if (guardado && esElMismoConteo(guardado, datosComunes, lineas)) return { conteo: guardado, estado: 'finalizada' as const };
+      /**
+       * EL TEXTO DICE QUIEN SI PUEDE: el Coordinador y el Auditor corrigen por
+       * `PATCH /:id/conteos/:productoId/corregir`, con la hoja finalizada
+       * incluida. Lo cerrado es ESTA puerta -- la de quien cuenta en la
+       * gondola: una hoja finalizada es un hecho declarado por quien la conto,
+       * y un conteo que llega tarde de la cola offline no puede reabrirla en
+       * silencio. 409 y no 400: el dato no esta mal formado, es un conflicto de
+       * estado, y la app necesita distinguirlos (ver backend/README.md).
+       */
+      throw new Conflicto(
+        'La hoja ya está finalizada: quien contó no puede seguir cargando en ella. ' +
+          'Si hay un valor mal cargado, el Coordinador o el Auditor pueden corregirlo dejando el motivo.',
+      );
+    }
+    const conteo = await tx.conteo.upsert({
       where: { hojaId_productoId: { hojaId, productoId } },
       create: { hojaId, productoId, ...datosComunes, empaques: { create: lineas } },
       update: { ...datosComunes, empaques: { deleteMany: {}, create: lineas } },
       include: { empaques: true },
-    }),
-    prisma.hojaConteo.update({
-      where: { id: hojaId },
-      data: { estado: estadoTrasContar(hoja.estado), sync: 'sincronizado' },
-    }),
-  ]);
+    });
+    return { conteo, estado: estadoTrasContar(hoja.estado) };
+  });
 
   return {
-    conteo: aConteoDto(conteo),
+    conteo: aConteoDto(resultado.conteo),
     total,
-    estadoHoja: estadoParaElFront(estadoTrasContar(hoja.estado)),
+    estadoHoja: estadoParaElFront(resultado.estado),
   };
+}
+
+/** Mismo valor que el ya guardado: sueltas, escaner, hora y las mismas lineas (sin importar el orden). */
+function esElMismoConteo(
+  guardado: {
+    sueltas: number;
+    confirmadoPorEscaner: boolean;
+    contadoEn: Date;
+    empaques: { empaqueNombre: string; cantidad: number }[];
+  },
+  nuevo: { sueltas: number; confirmadoPorEscaner: boolean; contadoEn: Date },
+  lineas: { empaqueNombre: string; cantidad: number }[],
+): boolean {
+  const clave = (ls: { empaqueNombre: string; cantidad: number }[]) =>
+    ls
+      .map((l) => `${l.empaqueNombre}\u0000${l.cantidad}`)
+      .sort()
+      .join('\n');
+  return (
+    guardado.sueltas === nuevo.sueltas &&
+    guardado.confirmadoPorEscaner === nuevo.confirmadoPorEscaner &&
+    guardado.contadoEn.getTime() === new Date(nuevo.contadoEn).getTime() &&
+    clave(guardado.empaques) === clave(lineas)
+  );
 }
 
 /**
