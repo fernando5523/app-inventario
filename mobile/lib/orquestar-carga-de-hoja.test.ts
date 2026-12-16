@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
-import { cargarHojaActiva, textoHojaVieja, type AccionesCargaHoja } from './orquestar-carga-de-hoja';
+import { cargarHojaActiva, hojaAPedir, textoHojaVieja, type AccionesCargaHoja } from './orquestar-carga-de-hoja';
 import type { HojaConteo } from './dominio/tipos';
 
 function hoja(parciales: Partial<HojaConteo> & { id: number; numero: string }): HojaConteo {
@@ -250,5 +250,43 @@ describe('la fase manda sobre la ronda: durante el ajuste ya no se cuenta', () =
     await cargarHojaActiva({ ronda: null, hojaId: null }, acc);
 
     expect(acc.mias).toHaveBeenCalledWith(5, 2);
+  });
+});
+
+describe('Mis hojas → Contar: abre la hoja tocada, no la que estaba abierta (teléfono, 2026-12-16)', () => {
+  // Reproduce la secuencia de contar.tsx tal como corre en el teléfono. La
+  // pantalla guarda la hoja abierta en un estado (`hojaIdActivo`) y recarga
+  // con `cargarHojaActiva` al enfocarse. Al tocar una hoja en Mis hojas, la
+  // ruta trae el hojaId nuevo y la recarga del foco corre ANTES de que el
+  // efecto lo copie al estado: en ese momento el estado todavía es la hoja
+  // anterior. Con el código anterior la recarga pedía `hojaIdActivo` y abría
+  // la #001 al tocar la #007.
+  const h001 = hoja({ id: 69, numero: '001', productos: [{ id: 1 } as never] });
+  const h007 = hoja({ id: 75, numero: '007', productos: [{ id: 2 } as never] });
+  const acc = () =>
+    acciones({
+      activo: vi.fn(async () => ({ inventarioId: 5, estado: 'en_curso' as const, rondaActiva: 1, totalHojas: 24, ultimaRondaCerrada: null })),
+      mias: vi.fn(async () => [h001, h007]),
+    });
+
+  it('Contar por la pestaña abre la #001; tocar la #007 en Mis hojas abre la #007', async () => {
+    // 1. Pestaña Contar, sin hoja en la ruta ni en el estado: la primera.
+    let ruta: string | undefined = undefined;
+    let hojaIdActivo: number | null = null;
+    const primera = await cargarHojaActiva({ ronda: null, hojaId: hojaAPedir(ruta, hojaIdActivo) }, acc());
+    expect(primera.hoja?.numero).toBe('001');
+    hojaIdActivo = primera.hojaId;
+
+    // 2. Mis hojas → toca la #007: la ruta ya la trae, el estado sigue en la #001
+    //    cuando corre la recarga del foco.
+    ruta = '75';
+    const tocada = await cargarHojaActiva({ ronda: 1, hojaId: hojaAPedir(ruta, hojaIdActivo) }, acc());
+    expect(tocada.hoja?.numero).toBe('007');
+    expect(tocada.hojaId).toBe(75);
+  });
+
+  it('sin hoja en la ruta se queda con la que tenía abierta', () => {
+    expect(hojaAPedir(undefined, 75)).toBe(75);
+    expect(hojaAPedir(undefined, null)).toBeNull();
   });
 });

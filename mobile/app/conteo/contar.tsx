@@ -26,7 +26,7 @@ import { pluralizar } from '../../lib/dominio/plural';
 import { TEXTO_TRAS_FINALIZAR } from '../../lib/dominio/ajuste-final';
 import { ORDINAL } from '../../lib/dominio/texto-cierre-ronda';
 import type { Conteo, HojaConteo, Producto } from '../../lib/dominio/tipos';
-import { cargarHojaActiva, textoHojaVieja, type MotivoSinHoja } from '../../lib/orquestar-carga-de-hoja';
+import { cargarHojaActiva, hojaAPedir, textoHojaVieja, type MotivoSinHoja } from '../../lib/orquestar-carga-de-hoja';
 import type { EstadoCola } from '../../lib/puertos/repositorios';
 import { useSesion } from '../../lib/sesion-contexto';
 import { colors, fonts, fontSize, radius } from '../../lib/theme';
@@ -145,12 +145,8 @@ export default function ContarScreen(): JSX.Element {
   // vacío.
   const cargar = useCallback(async () => {
     if (!sesion) return;
-    // La hoja elegida en Mis hojas se lee de la RUTA, no solo del estado: al
-    // volver a esta pantalla, la recarga del foco corre en el mismo render
-    // que trae el hojaId nuevo, ANTES de que el efecto de arriba lo pase al
-    // estado. Con solo `hojaIdActivo` cargaba la hoja anterior y la volvía a
-    // fijar encima: tocar la #007 abría la #001 (teléfono, 2026-12-16).
-    const hojaPedida = params.hojaId ? Number(params.hojaId) : hojaIdActivo;
+    // La hoja de la RUTA manda sobre la del estado: ver hojaAPedir.
+    const hojaPedida = hojaAPedir(params.hojaId, hojaIdActivo);
     const resultado = await cargarHojaActiva(
       { ronda, hojaId: hojaPedida },
       {
