@@ -54,8 +54,9 @@ export interface ODataResponse<T> {
  * ReleasedProductsV2 -- catalogo maestro. `ReleasedProducts` a secas da 404
  * en este ambiente. No tiene `ItemId`, `ProductName` ni `ProductDescription`
  * (los tres dan 400 "property not found") -- el unico nombre disponible es
- * `SearchName`, y viene recortado/en mayusculas fijas (ver ProductBarcodesV2
- * mas abajo, que trae una descripcion mejor).
+ * `SearchName`, y viene recortado/en mayusculas fijas. El nombre largo sale
+ * de ProductTranslations (ver D365ProductTranslation); el SearchName queda
+ * solo para el producto que no tiene nombre largo en Dynamics.
  */
 export interface D365ReleasedProduct {
   ItemNumber: string;
@@ -71,14 +72,13 @@ export interface D365ReleasedProduct {
  * significa que el escaner NUNCA puede distinguir "esto es una caja" de
  * "esto es una unidad" por el codigo de barras solo -- es una limitacion
  * real del dato de origen, no algo que se nos escapo armando el mapeo (ver
- * backend/README.md). `ProductDescription` si trae un nombre legible de
- * verdad (ej. "SAPOLIO LIMPIATODO ANTIBACTERIAL COCO 900 ML"), mejor que el
- * `SearchName` truncado de ReleasedProductsV2.
+ * backend/README.md). Su `ProductDescription` NO se usa como nombre: falta en
+ * muchos codigos (107 de 478 en la 351) y no es confiable (en el onebox un
+ * codigo de 100344 decia "140G", otro tamaño). Ver D365ProductTranslation.
  */
 export interface D365ProductBarcode {
   ItemNumber: string;
   Barcode: string;
-  ProductDescription?: string;
   ProductQuantityUnitSymbol?: string;
   ProductQuantity?: number;
   IsDefaultDisplayedBarcode?: 'Yes' | 'No';
@@ -95,6 +95,19 @@ export interface D365ProductBarcode {
  * dataAreaId (ver README): se trae completa y se agrupa localmente por
  * ProductNumber.
  */
+/**
+ * ProductTranslations (EcoResProductTranslationEntity) -- el "Nombre del
+ * producto" de Dynamics, una fila por idioma. Es el nombre largo que se
+ * muestra (decision de Fernando, 16/12/2026: "todos deben salir con nombre
+ * largo"). No expone `dataAreaId`: el nombre es del producto, no de la
+ * empresa. Mismo origen que app-inventario-negativo.
+ */
+export interface D365ProductTranslation {
+  ProductNumber: string;
+  LanguageId?: string;
+  ProductName?: string;
+}
+
 export interface D365UnitConversion {
   ProductNumber: string;
   FromUnitSymbol: string;
