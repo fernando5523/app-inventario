@@ -1,6 +1,6 @@
 {
   "name": "app-inventario-backend",
-  "version": "0.1.0",
+  "version": "1.2.6",
   "private": true,
   "description": "Backend en capas de app-inventario (Express + Prisma).",
   "main": "dist/index.js",

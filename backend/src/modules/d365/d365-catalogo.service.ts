@@ -24,6 +24,7 @@ import * as progreso from './d365.progreso';
 import type {
   CatalogoItemDto,
   D365ProductBarcode,
+  D365ProductTranslation,
   D365ReleasedProduct,
   D365CategoriaItem,
   D365ResponsableItem,
@@ -60,6 +61,29 @@ function agruparPor<T>(filas: T[], clave: (fila: T) => string): Map<string, T[]>
 /** Agrupa los codigos de barra de ProductBarcodesV2 por ItemNumber. */
 export function agruparBarcodesPorItem(barcodes: D365ProductBarcode[]): Map<string, D365ProductBarcode[]> {
   return agruparPor(barcodes, (b) => b.ItemNumber);
+}
+
+/**
+ * El NOMBRE LARGO de cada producto: `ProductTranslations.ProductName`, el
+ * "Nombre del producto" de Dynamics. Si hay varios idiomas gana el español
+ * (`es`, `es-PE`...); si no hay ninguno en español, el primero que tenga
+ * nombre. Un producto sin nombre en ninguna fila NO entra al mapa: quien
+ * llama cae al SearchName y lo cuenta (ver `codigosSinNombreLargo`).
+ */
+export function nombresLargosPorProducto(traducciones: D365ProductTranslation[]): Map<string, string> {
+  const esEspanol = (t: D365ProductTranslation) => (t.LanguageId ?? '').trim().toLowerCase().startsWith('es');
+  const nombres = new Map<string, string>();
+  // sort estable: entre filas del mismo grupo se respeta el orden de Dynamics.
+  for (const t of [...traducciones].sort((a, b) => Number(esEspanol(b)) - Number(esEspanol(a)))) {
+    const nombre = t.ProductName?.trim();
+    if (nombre && !nombres.has(t.ProductNumber)) nombres.set(t.ProductNumber, nombre);
+  }
+  return nombres;
+}
+
+/** Los codigos que quedaron con el SearchName porque Dynamics no les tiene nombre largo. */
+export function codigosSinNombreLargo(catalogo: { codigo: string }[], nombres: Map<string, string>): string[] {
+  return catalogo.filter((item) => !nombres.has(item.codigo)).map((item) => item.codigo);
 }
 
 /** Agrupa las conversiones de unidad de ProductSpecificUnitOfMeasureConversions por ProductNumber. */
@@ -234,8 +258,10 @@ export function clasificarItem(esEmpresa: boolean, empaqueCompra: number | null)
  *   - codigoBarras (unidad SUELTA) = el barcode marcado
  *     IsDefaultDisplayedBarcode, o el primero que haya (ProductQuantity no
  *     sirve de desempate en este tenant: siempre es 0).
- *   - descripcion = ProductBarcodesV2.ProductDescription (nombre legible de
- *     verdad) y si no hay barcode, SearchName de ReleasedProductsV2.
+ *   - descripcion = el nombre largo de Dynamics (ProductTranslations, ver
+ *     `nombresLargosPorProducto`); solo si no lo tiene, el SearchName de
+ *     ReleasedProductsV2. El ProductDescription del codigo de barras ya no
+ *     se usa (ver D365ProductBarcode).
  *   - cada empaque.codigoBarras NUNCA se llena: no existe un barcode
  *     especifico por empaque en este tenant (ver D365ProductBarcode) --
  *     queda siempre undefined, a proposito.
@@ -586,10 +612,11 @@ export function mapearProducto(
   stockErp: number | null = null,
   categoria: string | null = null,
   precioVenta: number | null = null,
+  nombreLargo: string | null = null,
 ): CatalogoItemDto {
   const suelto = barcodesDelItem.find((b) => b.IsDefaultDisplayedBarcode === 'Yes') ?? barcodesDelItem[0];
 
-  const descripcion = suelto?.ProductDescription || producto.SearchName || producto.ItemNumber;
+  const descripcion = nombreLargo || producto.SearchName || producto.ItemNumber;
 
   const compra = empaqueDeCompra(conversionesDelItem, producto);
 
@@ -669,11 +696,19 @@ const PRODUCTOS_EJEMPLO: D365ReleasedProduct[] = [
 ];
 
 const BARCODES_EJEMPLO: D365ProductBarcode[] = [
-  { ItemNumber: '0051', Barcode: '7750123051', ProductDescription: 'Aceite Vegetal Primor 1L', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
-  { ItemNumber: '0052', Barcode: '7750999015', ProductDescription: 'Cerveza Cusqueña Trigo 310ml', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
-  { ItemNumber: '0053', Barcode: '7750123088', ProductDescription: 'Leche Evaporada Gloria Azul 400g', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
-  { ItemNumber: '0054', Barcode: '7750123054', ProductDescription: 'Fideos Canuto Lavaggi 500g', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
-  { ItemNumber: '0055', Barcode: '7750123055', ProductDescription: 'Panetón Todinno 900g', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
+  { ItemNumber: '0051', Barcode: '7750123051', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
+  { ItemNumber: '0052', Barcode: '7750999015', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
+  { ItemNumber: '0053', Barcode: '7750123088', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
+  { ItemNumber: '0054', Barcode: '7750123054', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
+  { ItemNumber: '0055', Barcode: '7750123055', ProductQuantityUnitSymbol: 'U', ProductQuantity: 0, IsDefaultDisplayedBarcode: 'Yes' },
+];
+
+const TRADUCCIONES_EJEMPLO: D365ProductTranslation[] = [
+  { ProductNumber: '0051', LanguageId: 'es', ProductName: 'Aceite Vegetal Primor 1L' },
+  { ProductNumber: '0052', LanguageId: 'es', ProductName: 'Cerveza Cusqueña Trigo 310ml' },
+  { ProductNumber: '0053', LanguageId: 'es', ProductName: 'Leche Evaporada Gloria Azul 400g' },
+  { ProductNumber: '0054', LanguageId: 'es', ProductName: 'Fideos Canuto Lavaggi 500g' },
+  { ProductNumber: '0055', LanguageId: 'es', ProductName: 'Panetón Todinno 900g' },
 ];
 
 const CONVERSIONES_EJEMPLO: D365UnitConversion[] = [
@@ -735,6 +770,7 @@ export function mapearCatalogo(
   filtrarPorStock = false,
   categoriaPorItem: Map<string, string> = new Map(),
   preciosPorItem: Map<string, D365PrecioVenta[]> = new Map(),
+  nombrePorItem: Map<string, string> = new Map(),
 ): CatalogoItemDto[] {
   const barcodesPorItem = agruparBarcodesPorItem(barcodes);
   const conversionesPorItem = agruparConversionesPorProducto(conversiones);
@@ -766,6 +802,7 @@ export function mapearCatalogo(
       // La unidad de inventario del PRODUCTO es la que decide cual de sus
       // filas de precio corresponde (ver elegirPrecioVenta).
       elegirPrecioVenta(preciosPorItem.get(producto.ItemNumber) ?? [], producto.InventoryUnitSymbol),
+      nombrePorItem.get(producto.ItemNumber) ?? null,
     ),
   );
 
@@ -791,7 +828,18 @@ export function mapearCatalogo(
 
 /** modo='ejemplo': nunca toca red, siempre disponible sin credenciales. */
 export function obtenerCatalogoEjemplo(): CatalogoItemDto[] {
-  return mapearCatalogo(PRODUCTOS_EJEMPLO, BARCODES_EJEMPLO, CONVERSIONES_EJEMPLO);
+  return mapearCatalogo(
+    PRODUCTOS_EJEMPLO,
+    BARCODES_EJEMPLO,
+    CONVERSIONES_EJEMPLO,
+    [],
+    'mensual',
+    new Map(),
+    false,
+    new Map(),
+    new Map(),
+    nombresLargosPorProducto(TRADUCCIONES_EJEMPLO),
+  );
 }
 
 /**
@@ -814,11 +862,16 @@ async function obtenerCatalogoReal(
    * `undefined` (el default real, usado por crearSnapshot) no trunca nada.
    */
   limite?: number,
-): Promise<{ catalogo: CatalogoItemDto[]; descartes: DescartesPorStock; criterios: CriteriosSnapshot }> {
+): Promise<{
+  catalogo: CatalogoItemDto[];
+  descartes: DescartesPorStock;
+  criterios: CriteriosSnapshot;
+  sinNombreLargo: string[];
+}> {
   const dataAreaId = await d365AuthService.getDataAreaId();
   const filtroCompania = dataAreaId ? `dataAreaId eq '${dataAreaId}'` : undefined;
 
-  const [productos, barcodes, conversiones, responsables, stock, categorias, precios] = await Promise.all([
+  const [productos, barcodes, conversiones, responsables, stock, categorias, precios, traducciones] = await Promise.all([
     // El progreso sale de ESTA entidad y no de la suma de las 7: es la que
     // define el universo del catalogo y la que domina el tiempo. Ver el
     // comentario largo de d365.progreso.ts sobre por que el numero que se
@@ -834,7 +887,7 @@ async function obtenerCatalogoReal(
       onProductos,
     ),
     d365EntityService.obtenerTodos<D365ProductBarcode>('ProductBarcodesV2', {
-      $select: 'ItemNumber,Barcode,ProductDescription,ProductQuantityUnitSymbol,ProductQuantity,IsDefaultDisplayedBarcode',
+      $select: 'ItemNumber,Barcode,ProductQuantityUnitSymbol,ProductQuantity,IsDefaultDisplayedBarcode',
       ...(filtroCompania ? { $filter: filtroCompania } : {}),
     }),
     d365EntityService.obtenerTodos<D365UnitConversion>('ProductSpecificUnitOfMeasureConversions', {
@@ -903,7 +956,19 @@ async function obtenerCatalogoReal(
           })
           .catch(() => [] as D365PrecioVenta[])
       : Promise.resolve([] as D365PrecioVenta[]),
+    /**
+     * EL NOMBRE LARGO (decision de Fernando, 16/12/2026: "todos deben salir
+     * con nombre largo"). Sin `.catch` A PROPOSITO, igual que productos y
+     * codigos de barra: si esta entidad falla, seguir dejaria TODO el
+     * inventario con el SearchName (el defecto que esto corrige) sin que
+     * nadie lo note hasta ver la hoja. Mejor un error visible al crear.
+     * Sin `filtroCompania`: la entidad no expone `dataAreaId`.
+     */
+    d365EntityService.obtenerTodos<D365ProductTranslation>('ProductTranslations', {
+      $select: 'ProductNumber,LanguageId,ProductName',
+    }),
   ]);
+  const nombres = nombresLargosPorProducto(traducciones);
 
   /**
    * Se mapea SIN filtrar para poder contar por que quedo afuera cada item, y
@@ -920,6 +985,7 @@ async function obtenerCatalogoReal(
     false,
     agruparCategoriasPorItem(categorias),
     agruparPreciosPorItem(precios),
+    nombres,
   );
   const descartes = resumirDescartes(sinFiltrar);
 
@@ -933,7 +999,8 @@ async function obtenerCatalogoReal(
     cantidadResponsables: responsables.length,
     filtrarPorStock: Boolean(almacen),
   });
-  return { catalogo: limite !== undefined ? catalogo.slice(0, limite) : catalogo, descartes, criterios };
+  const final = limite !== undefined ? catalogo.slice(0, limite) : catalogo;
+  return { catalogo: final, descartes, criterios, sinNombreLargo: codigosSinNombreLargo(final, nombres) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1098,12 @@ export interface SnapshotDto {
   descartados?: DescartesPorStock;
   /** Que filtros corrieron. Ausente en un inventario ya existente (no se volvio a filtrar nada). */
   criterios?: CriteriosSnapshot;
+  /**
+   * Cuantos items quedaron con el SearchName porque Dynamics no les tiene
+   * nombre largo (los codigos van en la auditoria `inventario.snapshot`).
+   * Ausente en un inventario ya existente.
+   */
+  sinNombreLargo?: number;
 }
 
 const NOMBRES_MES = [
@@ -1239,6 +1312,7 @@ export async function crearSnapshot(
   let catalogo: CatalogoItemDto[];
   let descartes: DescartesPorStock;
   let criterios: CriteriosSnapshot;
+  let sinNombreLargo: string[];
   try {
     const resultado =
       modo === 'ejemplo'
@@ -1248,6 +1322,10 @@ export async function crearSnapshot(
             // El catalogo de ejemplo no pasa por ningun filtro real: decir
             // que si seria la misma mentira que este cambio viene a sacar.
             criterios: { porStock: false, porResponsable: false, porEstadoActivo: false },
+            sinNombreLargo: codigosSinNombreLargo(
+              PRODUCTOS_EJEMPLO.map((p) => ({ codigo: p.ItemNumber })),
+              nombresLargosPorProducto(TRADUCCIONES_EJEMPLO),
+            ),
           }
         : await obtenerCatalogoReal(
             tipo,
@@ -1258,11 +1336,23 @@ export async function crearSnapshot(
     catalogo = resultado.catalogo;
     descartes = resultado.descartes;
     criterios = resultado.criterios;
+    sinNombreLargo = resultado.sinNombreLargo;
     // La OTRA fase lenta: guardar. Son N `create` dentro de una sola
     // transaccion (ver abajo), asi que hasta el commit no hay ni una fila
     // visible -- por eso se marca la fase en vez de seguir contando items.
     progreso.marcarGuardando(sucursalId);
-    return await guardarSnapshot({ sucursalId, tipo, catalogo, descartes, criterios, actorId, almacen, modo, periodoOverride });
+    return await guardarSnapshot({
+      sucursalId,
+      tipo,
+      catalogo,
+      descartes,
+      criterios,
+      sinNombreLargo,
+      actorId,
+      almacen,
+      modo,
+      periodoOverride,
+    });
   } catch (error) {
     // SEGUNDA BARRERA: si el INSERT se alcanzo pese al pre-chequeo (borde de
     // fin de mes, o dos coordinadores llegando al create a la vez), el
@@ -1292,6 +1382,7 @@ async function guardarSnapshot(args: {
   catalogo: CatalogoItemDto[];
   descartes: DescartesPorStock;
   criterios: CriteriosSnapshot;
+  sinNombreLargo: string[];
   actorId: number;
   /** `undefined` explícito: el proyecto corre con `exactOptionalPropertyTypes`. */
   almacen: string | undefined;
@@ -1303,7 +1394,7 @@ async function guardarSnapshot(args: {
    */
   periodoOverride: { anio: number; mes: number } | undefined;
 }): Promise<SnapshotDto> {
-  const { sucursalId, tipo, catalogo, descartes, criterios, actorId, almacen, periodoOverride } = args;
+  const { sucursalId, tipo, catalogo, descartes, criterios, sinNombreLargo, actorId, almacen, periodoOverride } = args;
   const tomadoEn = new Date();
 
   /**
@@ -1490,8 +1581,15 @@ async function guardarSnapshot(args: {
       itemsContables: catalogo.length,
       descartadosSinRegistro: descartes.sinRegistro,
       descartadosStockCero: descartes.stockCero,
+      sinNombreLargo: sinNombreLargo.length,
+      codigosSinNombreLargo: sinNombreLargo,
     },
   });
+  console.log(
+    `[snapshot] inventario ${inventario.id}: ${catalogo.length} items, ` +
+      `${sinNombreLargo.length} sin nombre largo en Dynamics (quedan con el SearchName)` +
+      (sinNombreLargo.length > 0 ? `: ${sinNombreLargo.join(', ')}` : ''),
+  );
 
   return {
     inventarioId: inventario.id,
@@ -1499,5 +1597,6 @@ async function guardarSnapshot(args: {
     tomadoEn: tomadoEn.toISOString(),
     descartados: descartes,
     criterios,
+    sinNombreLargo: sinNombreLargo.length,
   };
 }

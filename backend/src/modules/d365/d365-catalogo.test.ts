@@ -4,12 +4,20 @@ import {
   agruparConversionesPorProducto,
   criteriosDelSnapshot,
   clasificarItem,
+  codigosSinNombreLargo,
   elegirEmpaques,
   empaqueDeCompra,
+  mapearCatalogo,
   mapearProducto,
+  nombresLargosPorProducto,
   obtenerCatalogoEjemplo,
 } from './d365-catalogo.service';
-import type { D365ProductBarcode, D365ReleasedProduct, D365UnitConversion } from './d365.types';
+import type {
+  D365ProductBarcode,
+  D365ProductTranslation,
+  D365ReleasedProduct,
+  D365UnitConversion,
+} from './d365.types';
 
 const producto: D365ReleasedProduct = {
   ItemNumber: '110605',
@@ -24,22 +32,28 @@ const producto: D365ReleasedProduct = {
 const barcodeReal: D365ProductBarcode = {
   ItemNumber: '110605',
   Barcode: '7750243066730',
-  ProductDescription: 'SAPOLIO LIMPIATODO ANTIBACTERIAL COCO 900 ML',
   ProductQuantityUnitSymbol: 'U',
   ProductQuantity: 0,
   IsDefaultDisplayedBarcode: 'No',
 };
 
 describe('mapearProducto (forma real: barcode siempre de unidad suelta)', () => {
-  it('descripcion sale de ProductBarcodesV2.ProductDescription (nombre legible), no de SearchName', () => {
-    const resultado = mapearProducto(producto, [barcodeReal], []);
+  it('descripcion = nombre largo de Dynamics (ProductTranslations), no el SearchName', () => {
+    const resultado = mapearProducto(producto, [barcodeReal], [], undefined, null, null, null, 'SAPOLIO LIMPIATODO ANTIBACTERIAL COCO 900 ML');
     expect(resultado.descripcion).toBe('SAPOLIO LIMPIATODO ANTIBACTERIAL COCO 900 ML');
   });
 
-  it('sin ProductDescription, cae a SearchName de ReleasedProductsV2', () => {
-    const { ProductDescription: _sinUsar, ...sinDescripcion } = barcodeReal;
-    const resultado = mapearProducto(producto, [sinDescripcion], []);
+  it('sin nombre largo, cae a SearchName de ReleasedProductsV2', () => {
+    const resultado = mapearProducto(producto, [barcodeReal], []);
     expect(resultado.descripcion).toBe('SAPOLIOLIMPIATODOANT');
+  });
+
+  it('el ProductDescription del codigo de barras ya no se usa como nombre (aunque Dynamics lo mande)', () => {
+    const conDescripcion = { ...barcodeReal, ProductDescription: 'SAPOLIO 140G' } as D365ProductBarcode;
+    expect(mapearProducto(producto, [conDescripcion], []).descripcion).toBe('SAPOLIOLIMPIATODOANT');
+    expect(mapearProducto(producto, [conDescripcion], [], undefined, null, null, null, 'SAPOLIO LIMPIATODO 900 ML').descripcion).toBe(
+      'SAPOLIO LIMPIATODO 900 ML',
+    );
   });
 
   it('sin ningun barcode, la descripcion cae al ItemNumber (nunca vacia)', () => {
@@ -426,5 +440,45 @@ describe('mapearProducto: las columnas nuevas viajan con el item', () => {
     const deEmpleado = mapearProducto(producto, [], [], 'Employee');
     expect(deEmpresa.esEmpresa).toBe(deEmpresa.clase === 'empresa');
     expect(deEmpleado.esEmpresa).toBe(deEmpleado.clase === 'empresa');
+  });
+});
+
+describe('nombre largo de Dynamics (ProductTranslations.ProductName)', () => {
+  const t = (ProductNumber: string, LanguageId: string | undefined, ProductName: string | undefined): D365ProductTranslation => ({
+    ProductNumber,
+    ...(LanguageId !== undefined ? { LanguageId } : {}),
+    ...(ProductName !== undefined ? { ProductName } : {}),
+  });
+
+  it('nombre largo presente: el catalogo sale con el y nadie queda sin nombre', () => {
+    const nombres = nombresLargosPorProducto([t('110605', 'es', '  SAPOLIO LIMPIATODO ANTIBACTERIAL COCO 900 ML ')]);
+    const catalogo = mapearCatalogo([producto], [barcodeReal], [], [], 'mensual', new Map(), false, new Map(), new Map(), nombres);
+    expect(catalogo[0]!.descripcion).toBe('SAPOLIO LIMPIATODO ANTIBACTERIAL COCO 900 ML');
+    expect(codigosSinNombreLargo(catalogo, nombres)).toEqual([]);
+  });
+
+  it('nombre largo ausente (sin fila o con nombre vacio): queda el SearchName y se cuenta', () => {
+    const otro: D365ReleasedProduct = { ItemNumber: '200', SearchName: 'BOLIVARDETCUIDADOTOT' };
+    const nombres = nombresLargosPorProducto([t('200', 'es', '   ')]);
+    const catalogo = mapearCatalogo([producto, otro], [], [], [], 'mensual', new Map(), false, new Map(), new Map(), nombres);
+    expect(catalogo.map((i) => i.descripcion)).toEqual(['SAPOLIOLIMPIATODOANT', 'BOLIVARDETCUIDADOTOT']);
+    expect(codigosSinNombreLargo(catalogo, nombres)).toEqual(['110605', '200']);
+  });
+
+  it('varios idiomas: gana el español aunque venga despues', () => {
+    const nombres = nombresLargosPorProducto([
+      t('1', 'en-us', 'DETERGENT BOLIVAR TOTAL CARE'),
+      t('1', 'es-PE', 'DETERGENTE BOLIVAR CUIDADO TOTAL 750G'),
+      t('2', 'EN-US', 'ONLY ENGLISH NAME'),
+      t('3', 'es', ''),
+      t('3', 'en-us', 'ENGLISH WHEN SPANISH IS EMPTY'),
+    ]);
+    expect(nombres.get('1')).toBe('DETERGENTE BOLIVAR CUIDADO TOTAL 750G');
+    expect(nombres.get('2')).toBe('ONLY ENGLISH NAME');
+    expect(nombres.get('3')).toBe('ENGLISH WHEN SPANISH IS EMPTY');
+  });
+
+  it('el catalogo de ejemplo sale con nombre largo', () => {
+    expect(obtenerCatalogoEjemplo().find((i) => i.codigo === '0055')?.descripcion).toBe('Panetón Todinno 900g');
   });
 });
