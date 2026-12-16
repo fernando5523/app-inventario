@@ -145,8 +145,14 @@ export default function ContarScreen(): JSX.Element {
   // vacío.
   const cargar = useCallback(async () => {
     if (!sesion) return;
+    // La hoja elegida en Mis hojas se lee de la RUTA, no solo del estado: al
+    // volver a esta pantalla, la recarga del foco corre en el mismo render
+    // que trae el hojaId nuevo, ANTES de que el efecto de arriba lo pase al
+    // estado. Con solo `hojaIdActivo` cargaba la hoja anterior y la volvía a
+    // fijar encima: tocar la #007 abría la #001 (teléfono, 2026-12-16).
+    const hojaPedida = params.hojaId ? Number(params.hojaId) : hojaIdActivo;
     const resultado = await cargarHojaActiva(
-      { ronda, hojaId: hojaIdActivo },
+      { ronda, hojaId: hojaPedida },
       {
         activo: () => repositorioInventario.activo(sesion.sucursal!.id),
         inventarioIdSinRed,
@@ -164,7 +170,7 @@ export default function ContarScreen(): JSX.Element {
     // nunca se salta sola a otra hoja.
     if (resultado.hoja) setHojaIdActivo(resultado.hojaId);
     setCargando(false);
-  }, [sesion, ronda, hojaIdActivo]);
+  }, [sesion, ronda, hojaIdActivo, params.hojaId]);
 
   // `useRefrescoAlEnfocar` cubre los dos disparadores (enfocar la pantalla
   // Y volver la app a primer plano) con un solo candado -- ver ese hook
