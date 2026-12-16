@@ -815,14 +815,10 @@ describe('ARREGLADO (2026-09-05): una hoja no se declara finalizada ante el serv
   });
 });
 
-describe('finalizar RECHAZA si quedan productos sin contar (decisión del cliente 2026-09-11): nada de rellenar con 0', () => {
-  // Reemplaza la regla de fb2e224 (2026-09-05): ya NO se rellena con 0 lo
-  // que falta contar. Un 0 es la afirmación de quien contó ("miré, no
-  // había"), no algo que el sistema puede decidir por nadie — mismo
-  // criterio, y mismo motivo de mensaje, que hojas.service.ts#finalizar en
-  // el backend (2026-09-11) y que puedeFinalizar()/76394fd en la UI. Este
-  // adaptador es la última barrera: la UI ya bloquea el botón, pero si algo
-  // llega hasta acá con productos sin contar, tiene que fallar, no inventar.
+describe('finalizar con productos sin contar (regla 2026-12-16): se finaliza y NO se rellena con 0', () => {
+  // Pedido de Gilmer (2026-12-16), reemplaza la regla del 2026-09-11: una
+  // hoja se finaliza aunque falten productos. Los que faltan quedan SIN
+  // conteo -- nunca un 0 puesto por el sistema -- y pasan al reconteo.
   // Inventario propio por test, por lo mismo que `hojaDeRiesgo` (ver arriba).
   function hojaConProductos(inventarioId: number, id: number, numero: string, productoIds: number[]) {
     return {
@@ -848,7 +844,7 @@ describe('finalizar RECHAZA si quedan productos sin contar (decisión del client
     };
   }
 
-  it('3 productos, 1 contado: RECHAZA, dice cuántos faltan, y no escribe ni encola nada', async () => {
+  it('3 productos, 1 contado: finaliza, no escribe ningún 0 y encola el finalizar', async () => {
     const INV = 556301;
     const [p1, p2, p3] = [8801, 8802, 8803];
     vi.mocked(hojasApi.mias).mockResolvedValueOnce([hojaConProductos(INV, 5563001, '001', [p1, p2, p3])]);
@@ -864,40 +860,42 @@ describe('finalizar RECHAZA si quedan productos sin contar (decisión del client
       contadoEn: 't-tres-conteo',
     });
 
-    await expect(hojasSqlite.finalizar(hojaId)).rejects.toThrow(/falta.*contar/i);
-    await expect(hojasSqlite.finalizar(hojaId)).rejects.toThrow(/2 producto/);
+    const finalizada = await hojasSqlite.finalizar(hojaId);
+    expect(finalizada.estado).toBe('finalizada');
 
     const db = await obtenerDbDeTest();
     // Ningún 0 inventado: sigue habiendo un solo conteo, el real.
-    const conteos = await db.getAllAsync('SELECT producto_id FROM conteos WHERE hoja_id = ?', [hojaId]);
-    expect(conteos).toHaveLength(1);
+    const conteos = await db.getAllAsync<{ producto_id: number }>('SELECT producto_id FROM conteos WHERE hoja_id = ?', [hojaId]);
+    expect(conteos.map((c) => c.producto_id)).toEqual([p1]);
 
-    // Nada NUEVO se encoló: ni los 0 que ya no se inventan, ni el finalizar
-    // -- solo sigue el 'conteo' real de p1, que ya estaba antes de llamar a finalizar.
-    const cola = await db.getAllAsync<{ tipo: string }>('SELECT tipo FROM cola_sync WHERE hoja_id = ?', [hojaId]);
-    expect(cola).toEqual([{ tipo: 'conteo' }]);
+    // En la cola: el conteo real de p1 y el finalizar. Ningún conteo de p2/p3.
+    const cola = await db.getAllAsync<{ tipo: string; producto_id: number }>(
+      'SELECT tipo, producto_id FROM cola_sync WHERE hoja_id = ? ORDER BY id',
+      [hojaId],
+    );
+    expect(cola).toEqual([
+      { tipo: 'conteo', producto_id: p1 },
+      { tipo: 'finalizar', producto_id: 0 },
+    ]);
 
-    // La hoja sigue como estaba: nunca pasó a 'finalizada'.
     const hojaLocal = await hojasSqlite.porNumero(INV, '001', 1);
-    expect(hojaLocal!.estado).not.toBe('finalizada');
+    expect(hojaLocal!.estado).toBe('finalizada');
+    expect(hojaLocal!.conteos).toHaveLength(1);
   });
 
-  it('1 solo producto sin contar: el mensaje dice "1 producto", no "1 productos"', async () => {
+  it('nada contado: también finaliza, sin un solo conteo; y finalizar de nuevo sigue rechazado', async () => {
     const INV = 556303;
     const [p1, p2] = [8821, 8822];
     vi.mocked(hojasApi.mias).mockResolvedValueOnce([hojaConProductos(INV, 5563003, '003', [p1, p2])]);
     const [hoja] = await hojasSqlite.mias(INV, 1);
     const hojaId = hoja!.id;
 
-    await hojasSqlite.guardarConteo(hojaId, {
-      productoId: p1,
-      empaques: [{ empaqueNombre: 'Caja', cantidad: 1 }],
-      sueltas: 0,
-      confirmadoPorEscaner: false,
-      contadoEn: 't-singular',
-    });
+    await hojasSqlite.finalizar(hojaId);
+    const db = await obtenerDbDeTest();
+    expect(await db.getAllAsync('SELECT producto_id FROM conteos WHERE hoja_id = ?', [hojaId])).toHaveLength(0);
 
-    await expect(hojasSqlite.finalizar(hojaId)).rejects.toThrow(/1 producto de esta hoja/);
+    // Punto de no retorno: no se finaliza dos veces.
+    await expect(hojasSqlite.finalizar(hojaId)).rejects.toThrow(/ya esta finalizada/);
   });
 
   it('con todo contado no rechaza: se encola el finalizar (más los conteos reales), sin inventar nada', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avance, avanceConjunto, estadoConjunto, finalizar, puedeEditar, puedeFinalizar } from './hoja';
+import { avance, avanceConjunto, estadoConjunto, finalizar, puedeEditar, puedeFinalizar, textoConfirmarFinalizar } from './hoja';
 import type { Conteo, EstadoHoja, HojaConteo, Producto } from './tipos';
 
 function producto(id: number): Producto {
@@ -107,21 +107,26 @@ describe('puedeEditar', () => {
 });
 
 describe('puedeFinalizar', () => {
-  it('pendiente sin nada contado: NO puede finalizar (regla 2026-09-09), los 2 faltan', () => {
+  it('pendiente sin nada contado: SÍ puede finalizar (regla 2026-12-16), los 2 faltan', () => {
     const h = hoja({ estado: 'pendiente', productos: [producto(1), producto(2)], conteos: [] });
-    expect(puedeFinalizar(h)).toEqual({ puede: false, faltantes: 2 });
+    expect(puedeFinalizar(h)).toEqual({ puede: true, faltantes: 2 });
   });
 
-  it('en-proceso con algunos contados: NO puede finalizar hasta que no falte ninguno', () => {
+  it('en-proceso con algunos contados: SÍ puede finalizar, informa cuántos faltan', () => {
     const h = hoja({
       estado: 'en-proceso',
       productos: [producto(1), producto(2), producto(3)],
       conteos: [conteoDe(1)],
     });
-    expect(puedeFinalizar(h)).toEqual({ puede: false, faltantes: 2 });
+    expect(puedeFinalizar(h)).toEqual({ puede: true, faltantes: 2 });
   });
 
-  it('completa: recien ahi puede finalizar (todos con valor, incluso los tecleados en 0)', () => {
+  it('ya finalizada con faltantes: no puede finalizar de nuevo (punto de no retorno)', () => {
+    const h = hoja({ estado: 'finalizada', productos: [producto(1), producto(2)], conteos: [conteoDe(1)] });
+    expect(puedeFinalizar(h)).toEqual({ puede: false, faltantes: 1 });
+  });
+
+  it('completa: puede finalizar (todos con valor, incluso los tecleados en 0)', () => {
     const h = hoja({
       estado: 'en-proceso',
       productos: [producto(1), producto(2)],
@@ -137,6 +142,21 @@ describe('puedeFinalizar', () => {
       conteos: [conteoDe(1), conteoDe(2)],
     });
     expect(puedeFinalizar(h)).toEqual({ puede: false, faltantes: 0 });
+  });
+});
+
+describe('textoConfirmarFinalizar', () => {
+  it('hoja completa: el texto de siempre', () => {
+    expect(textoConfirmarFinalizar(20, 0)).toBe('Los 20 ítems de esta hoja están contados.');
+    expect(textoConfirmarFinalizar(1, 0)).toBe('El único ítem de esta hoja está contado.');
+  });
+
+  it('con faltantes: dice cuántos y que pasan al reconteo sin ponerse en 0', () => {
+    expect(textoConfirmarFinalizar(20, 3)).toBe('Faltan contar 3 productos de esta hoja. No se ponen en 0: quedan sin contar y pasan al reconteo.');
+  });
+
+  it('un solo faltante: singular', () => {
+    expect(textoConfirmarFinalizar(20, 1)).toBe('Falta contar 1 producto de esta hoja. No se pone en 0: queda sin contar y pasa al reconteo.');
   });
 });
 

@@ -21,7 +21,7 @@ import { inventarioIdSinRed, razonRechazoDeHoja, rondaActivaSinRed } from '../..
 import { repositorioHojas, repositorioInventario, sincronizador } from '../../lib/contenedor';
 import { resolverCodigoEnHoja, type CoincidenciaEscaneo } from '../../lib/dominio/escaneo';
 import { aplicarFiltro, contarFiltrosActivos, FILTRO_VACIO, textoFiltroActivo, type FiltroProductos } from '../../lib/dominio/filtro-productos';
-import { avance, puedeEditar, puedeFinalizar } from '../../lib/dominio/hoja';
+import { avance, puedeEditar, puedeFinalizar, textoConfirmarFinalizar } from '../../lib/dominio/hoja';
 import { pluralizar } from '../../lib/dominio/plural';
 import { TEXTO_TRAS_FINALIZAR } from '../../lib/dominio/ajuste-final';
 import { ORDINAL } from '../../lib/dominio/texto-cierre-ronda';
@@ -340,8 +340,8 @@ export default function ContarScreen(): JSX.Element {
   }
 
   function abrirModalFinalizar(): void {
-    // Guarda por si acaso: el botón ya está deshabilitado con faltantes > 0,
-    // pero finalizar es el punto de no retorno y no se dispara con la hoja a medias.
+    // Guarda por si acaso: finalizar es el punto de no retorno y no se
+    // dispara dos veces. Con faltantes SÍ se puede (regla 2026-12-16).
     if (!puedeFinalizar(hoja!).puede) return;
     setModalFinalizarVisible(true);
   }
@@ -365,18 +365,10 @@ export default function ContarScreen(): JSX.Element {
   }
 
   const { puede: puedeFinalizarHoja, faltantes } = puedeFinalizar(hoja);
-  // NUEVA REGLA (cliente 2026-09-09, reemplaza la de 2026-09-05/fb2e224):
-  // finalizar NO se ofrece mientras quede algún producto sin valor. El 0 lo
-  // teclea la persona (evidencia de que miró y no había), el sistema ya no lo
-  // rellena. Por eso el botón queda deshabilitado con el motivo mientras
-  // `faltantes > 0`, y este modal solo se abre con la hoja COMPLETA: su texto
-  // es la confirmación del punto de no retorno, no un aviso de auto-relleno.
-  //
-  // `total`, NUNCA hoja.tamano: tamano es el tamaño nominal del lote, no cuántos
-  // productos tiene ESTA hoja — la última de un inventario real queda parcial.
-  //
-  // "El 1 ítem" pegaba artículo y número; con uno solo va "El único ítem".
-  const textoFinalizar = `${pluralizar(total, 'El único ítem', `Los ${total} ítems`)} de esta hoja ${pluralizar(total, 'está', 'están')} ${pluralizar(total, 'contado', 'contados')}.`;
+  // REGLA 2026-12-16 (pedido de Gilmer, reemplaza la del 2026-09-09): el botón
+  // se ofrece aunque falten productos. Si faltan, el modal dice cuántos y que
+  // pasan al reconteo SIN ponerse en 0; con la hoja completa dice lo de siempre.
+  const textoFinalizar = textoConfirmarFinalizar(total, faltantes);
 
   // `error` se arma con la razón ACOTADA a esta hoja (`razonRechazoHoja`),
   // nunca con `estadoCola.error` (global) directo — el resto de `estadoCola`
@@ -476,19 +468,7 @@ export default function ContarScreen(): JSX.Element {
         <Pressable style={styles.accion} onPress={abrirModalFinalizar}>
           <Text style={styles.accionTexto}>Finalizar hoja #{hoja.numero}</Text>
         </Pressable>
-      ) : (
-        // NUEVA REGLA (cliente 2026-09-09): no se finaliza hasta que TODOS los
-        // productos tengan un valor. Deshabilitado con el motivo, no escondido:
-        // esconder el botón deja a la persona sin saber por qué no puede cerrar.
-        <View style={styles.finalizarBloqueado}>
-          <View style={[styles.accion, styles.accionDeshabilitada]}>
-            <Text style={styles.accionDeshabilitadaTexto}>Finalizar hoja #{hoja.numero}</Text>
-          </View>
-          <Text style={styles.finalizarNota}>
-            {`${pluralizar(faltantes, 'Falta', 'Faltan')} ${faltantes} ${pluralizar(faltantes, 'producto', 'productos')} por contar. Ingresa su cantidad — teclea 0 si miraste y no había — para poder finalizar.`}
-          </Text>
-        </View>
-      )}
+      ) : null}
       </PantallaConTabs>
 
       <ModalConteo
@@ -602,10 +582,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.rojo,
   },
   accionTexto: { fontSize: 15, color: colors.blanco, fontFamily: fonts.bold },
-  finalizarBloqueado: { gap: 8 },
-  accionDeshabilitada: { backgroundColor: '#DCD6D2' },
-  accionDeshabilitadaTexto: { fontSize: 15, color: colors.gris, fontFamily: fonts.bold },
-  finalizarNota: { fontSize: 12.5, color: colors.gris, fontFamily: fonts.regular, lineHeight: 17, textAlign: 'center' },
   accionSecundaria: { backgroundColor: colors.campo, borderWidth: 1, borderColor: colors.borde },
   accionSecundariaTexto: { fontSize: 15, color: colors.tinta, fontFamily: fonts.bold },
   modalFinalizarFondo: {
