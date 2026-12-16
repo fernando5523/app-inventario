@@ -192,7 +192,8 @@ export function PanelCorreccion({ fila, guardando, error, onDescartarError, onGu
               </span>
               <span>
                 Este producto todavía no tiene conteo, así que no hay nada que corregir: un 0 significa "lo vi y no
-                había" y lo tiene que afirmar quien fue a la góndola. Si falta contarlo, se cuenta.
+                había" y lo tiene que afirmar quien fue a la góndola. Si falta contarlo, se cuenta; si la hoja ya se
+                finalizó sin contarlo, pasa al reconteo al cerrar la ronda.
               </span>
             </p>
           )}

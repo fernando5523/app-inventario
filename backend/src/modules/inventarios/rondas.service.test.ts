@@ -492,6 +492,47 @@ describe('cerrar', () => {
   });
 });
 
+describe('cerrar: lo que una hoja finalizada dejó SIN CONTAR va a la ronda siguiente (16/12/2026)', () => {
+  // Desde el pedido de Gilmer una hoja se finaliza con productos sin conteo;
+  // el servidor no les pone 0. Al cerrar la ronda tienen que reaparecer en la
+  // ronda 2, aunque el ERP diga 0 (sin conteo nunca cuadra).
+  beforeEach(() => {
+    prismaMock.producto.findMany.mockResolvedValue([producto('300', 'LIMPIEZA'), producto('301', 'LIMPIEZA')]);
+    prismaMock.catalogoItem.findMany.mockImplementation(async (query: unknown) => {
+      const q = query as { where?: { codigo?: { in?: string[] } } };
+      if (q.where?.codigo && typeof q.where.codigo === 'object') {
+        return (q.where.codigo.in ?? []).map((c) => itemCatalogo(c, 'LIMPIEZA', 99));
+      }
+      return [
+        { codigo: '300', stockErp: 4 }, // contado 4: cuadra
+        { codigo: '301', stockErp: 0 }, // sin contar: el ERP dice 0, igual no cuadra
+      ];
+    });
+    mockHojaConteoFindMany({
+      contadoPorRonda: [
+        {
+          numeroConteo: 1,
+          productos: [
+            { codigo: '300', empaques: [{ nombre: 'U', factor: 1 }], conteos: [{ sueltas: 4, empaques: [] }] },
+            { codigo: '301', empaques: [{ nombre: 'U', factor: 1 }], conteos: [] },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('la ronda 2 nace solo con el producto que nadie contó, sin conteo ni 0', async () => {
+    const resultado = await cerrar(COORD, 9, 1);
+
+    expect(resultado.rondaAbierta).toBe(2);
+    const creados = prismaMock.hojaConteo.create.mock.calls.flatMap(
+      ([arg]) => (arg as { data: { productos: { create: Array<{ codigo: string; conteos?: unknown }> } } }).data.productos.create,
+    );
+    expect(creados.map((p) => p.codigo)).toEqual(['301']);
+    expect(creados[0]!.conteos).toBeUndefined();
+  });
+});
+
 /**
  * EL TRAMO DEL AUDITOR. Los tres botones que existen porque cerrar la ultima
  * ronda ya no cierra el conteo.
