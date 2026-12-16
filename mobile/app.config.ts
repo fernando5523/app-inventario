@@ -4,7 +4,7 @@ const config: ExpoConfig = {
   name: 'Inventario Movil',
   slug: 'app-inventario-mobile',
   scheme: 'inventario',
-  version: '2.21.4',
+  version: '2.21.5',
   orientation: 'portrait',
   // El diseño aprobado es blanco con rojo Trujillo: "dark" pintaba de
   // oscuro los controles del sistema sobre una app clara.
@@ -14,7 +14,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: 'com.market.inventario',
-    versionCode: 34,
+    versionCode: 35,
     // Sin respaldos: la app guarda la sesión, los conteos sin subir y el
     // catálogo de la tienda, y nada de eso tiene que salir del teléfono en
     // un respaldo de Google ni en una transferencia a otro equipo. Lo que
