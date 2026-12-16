@@ -15,8 +15,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * la factory corre. Esto la sube junto con el mock.
  */
 const prismaMock = vi.hoisted(() => ({
-  hojaConteo: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
-  producto: { findFirst: vi.fn(), findMany: vi.fn() },
+  hojaConteo: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
+  producto: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   conteo: { upsert: vi.fn(), createMany: vi.fn() },
   registroAuditoria: { create: vi.fn() },
   $transaction: vi.fn(),
@@ -104,6 +104,7 @@ describe('idempotencia: la cola offline reintenta y no puede duplicar', () => {
     await expect(finalizar(CONTADOR, 7)).resolves.toMatchObject({ estado: 'finalizada' });
     // Ya estaba finalizada: no se vuelve a escribir.
     expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
+    expect(prismaMock.hojaConteo.updateMany).not.toHaveBeenCalled();
   });
 });
 
@@ -139,6 +140,7 @@ describe('finalizar con productos sin contar (pedido de Gilmer, 16/12/2026): se 
   beforeEach(() => {
     // Transaccion interactiva: corre el callback con el mismo mock.
     prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => unknown) => fn(prismaMock));
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 1 });
   });
 
   function hojaEnProceso() {
@@ -160,12 +162,12 @@ describe('finalizar con productos sin contar (pedido de Gilmer, 16/12/2026): se 
   it('hoja de 3 productos con 1 contado: finaliza (no rechaza) y no crea ningún conteo', async () => {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
     // `where: { hojaId, conteos: { none: {} } }`: los dos renglones vacíos.
-    prismaMock.producto.findMany.mockResolvedValue([{ id: 52 }, { id: 53 }]);
+    prismaMock.producto.count.mockResolvedValue(2);
 
     await expect(finalizar(CONTADOR, 7)).resolves.toBeDefined();
 
-    expect(prismaMock.hojaConteo.update).toHaveBeenCalledWith({
-      where: { id: 7 },
+    expect(prismaMock.hojaConteo.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, estado: { not: 'finalizada' } },
       data: { estado: 'finalizada', sync: 'sincronizado' },
     });
     expect(prismaMock.conteo.createMany).not.toHaveBeenCalled();
@@ -174,7 +176,7 @@ describe('finalizar con productos sin contar (pedido de Gilmer, 16/12/2026): se 
 
   it('la auditoría hoja.finalizada dice cuántos productos quedaron sin contar', async () => {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    prismaMock.producto.findMany.mockResolvedValue([{ id: 52 }, { id: 53 }]);
+    prismaMock.producto.count.mockResolvedValue(2);
 
     await finalizar(CONTADOR, 7);
 
@@ -190,13 +192,13 @@ describe('finalizar con productos sin contar (pedido de Gilmer, 16/12/2026): se 
 
   it('con todo contado: finaliza de verdad, sin inventar ningún Conteo', async () => {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    prismaMock.producto.findMany.mockResolvedValue([]);
+    prismaMock.producto.count.mockResolvedValue(0);
 
     await finalizar(CONTADOR, 7);
 
     expect(prismaMock.conteo.createMany).not.toHaveBeenCalled();
-    expect(prismaMock.hojaConteo.update).toHaveBeenCalledWith({
-      where: { id: 7 },
+    expect(prismaMock.hojaConteo.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, estado: { not: 'finalizada' } },
       data: { estado: 'finalizada', sync: 'sincronizado' },
     });
     expect(prismaMock.registroAuditoria.create).toHaveBeenCalledWith({
@@ -215,9 +217,20 @@ describe('finalizar con productos sin contar (pedido de Gilmer, 16/12/2026): se 
     // la cola offline lo reintenta y un 409 acá dejaría el item trabado en
     // error para siempre por algo que ya se cumplió.
     await expect(finalizar(CONTADOR, 7)).resolves.toMatchObject({ estado: 'finalizada' });
-    expect(prismaMock.producto.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.producto.count).not.toHaveBeenCalled();
     expect(prismaMock.conteo.createMany).not.toHaveBeenCalled();
-    expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
+    expect(prismaMock.hojaConteo.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('dos finalizar a la vez: solo el que cambia la fila cuenta y audita', async () => {
+    // Los dos leyeron la hoja sin finalizar; el otro ya la cerró antes que este.
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(finalizar(CONTADOR, 7)).resolves.toBeDefined();
+
+    expect(prismaMock.producto.count).not.toHaveBeenCalled();
+    expect(prismaMock.registroAuditoria.create).not.toHaveBeenCalled();
   });
 });
 

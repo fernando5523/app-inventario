@@ -571,23 +571,25 @@ export async function finalizar(actor: ColaboradorAutenticado, hojaId: number): 
      * lo que permite despues separar una hoja finalizada completa de una que
      * se cerro con huecos, sin reconstruirlo desde los conteos.
      */
-    const sinContar = await prisma.producto.findMany({
-      where: { hojaId, conteos: { none: {} } },
-      select: { id: true },
-    });
-
     await prisma.$transaction(async (tx) => {
-      await tx.hojaConteo.update({
-        where: { id: hojaId },
+      // CONDICIONAL Y NO `update`: dos `finalizar` a la vez (la cola offline
+      // reintentando mientras llega el primero) pasarian los dos el chequeo de
+      // arriba. Solo el que cambia la fila cuenta y audita; el otro no escribe.
+      const { count } = await tx.hojaConteo.updateMany({
+        where: { id: hojaId, estado: { not: 'finalizada' } },
         data: { estado: 'finalizada', sync: 'sincronizado' },
       });
+      if (count === 0) return;
+      // Con `tx` y despues de cerrar la hoja: el numero auditado es el de la
+      // hoja ya inmutable, no uno leido antes de que entrara otro conteo.
+      const sinContar = await tx.producto.count({ where: { hojaId, conteos: { none: {} } } });
       await registrarAuditoria(
         {
           actorId: actor.colaboradorId,
           accion: 'hoja.finalizada',
           entidad: 'hoja_conteo',
           entidadId: hojaId,
-          detalle: { productosSinContar: sinContar.length },
+          detalle: { productosSinContar: sinContar },
         },
         tx,
       );

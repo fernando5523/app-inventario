@@ -107,9 +107,10 @@ export async function ajustarConteo(
   }
 
   // Las hojas de la ultima ronda estan finalizadas -- `iniciarAjuste` lo
-  // exige -- y `finalizar` no deja cerrar una hoja con renglones sin contar,
-  // asi que esto siempre existe. Se chequea igual: si alguna vez no existe,
-  // mejor enterarse que escribir un conteo que nadie cargo.
+  // exige --, pero desde el 16/12/2026 `finalizar` deja cerrar una hoja con
+  // renglones sin contar (sin ponerles 0), asi que un producto de la ultima
+  // ronda PUEDE no tener conteo. Este chequeo es el que impide que el ajuste
+  // escriba un conteo que nadie cargo: no se saca.
   const anterior = await prisma.conteo.findUnique({
     where: { hojaId_productoId: { hojaId: producto.hojaId, productoId } },
     include: { empaques: true },
