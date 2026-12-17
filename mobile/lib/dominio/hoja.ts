@@ -105,25 +105,44 @@ export function puedeEditar(hoja: HojaConteo): boolean {
 
 export interface ResultadoPuedeFinalizar {
   puede: boolean;
-  /** Productos sin ningun conteo: los que todavia bloquean la finalizacion. */
+  /** Productos sin ningun conteo. Informativo: NO bloquea (regla 2026-12-16). */
   faltantes: number;
 }
 
 /**
- * NUEVA REGLA (cliente 2026-09-09, reemplaza el criterio de fb2e224): una hoja
- * NO se puede finalizar mientras quede algun producto SIN valor. El 0 lo teclea
- * la persona a mano -- es la evidencia de que miro el producto y no habia
- * ninguno-- y ya no lo rellena el sistema. Por eso `faltantes` dejo de ser
- * informativo: `faltantes > 0` bloquea. Sigue bloqueando, ademas, finalizar dos
- * veces (punto de no retorno).
+ * REGLA VIGENTE (pedido de Gilmer, 2026-12-16; reemplaza la del 2026-09-09):
+ * una hoja SE PUEDE finalizar aunque falten productos por contar. Los que
+ * quedan sin conteo NO se rellenan con 0 -- el 0 sigue siendo algo que teclea
+ * la persona --: quedan sin valor y pasan al reconteo de la ronda siguiente.
+ * Lo unico que bloquea es finalizar dos veces (punto de no retorno).
  */
 export function puedeFinalizar(hoja: HojaConteo): ResultadoPuedeFinalizar {
   const { contados, total } = avance(hoja);
-  const faltantes = total - contados;
   return {
-    puede: hoja.estado !== 'finalizada' && faltantes === 0,
-    faltantes,
+    puede: hoja.estado !== 'finalizada',
+    faltantes: total - contados,
   };
+}
+
+/**
+ * El texto principal del modal "Finalizar hoja". Con la hoja completa dice lo
+ * de siempre; con faltantes dice cuantos son y que van al reconteo SIN ponerse
+ * en 0, para que nadie finalice creyendo que el sistema los cuenta por el.
+ *
+ * `total`, NUNCA hoja.tamano: tamano es el tamano nominal del lote, no cuantos
+ * productos tiene ESTA hoja. "El 1 item" pegaba articulo y numero; con uno
+ * solo va "El unico item".
+ */
+export function textoConfirmarFinalizar(total: number, faltantes: number): string {
+  if (faltantes <= 0) {
+    return total === 1 ? 'El único ítem de esta hoja está contado.' : `Los ${total} ítems de esta hoja están contados.`;
+  }
+  const cuantos = faltantes === 1 ? 'Falta contar 1 producto' : `Faltan contar ${faltantes} productos`;
+  const destino =
+    faltantes === 1
+      ? 'No se pone en 0: queda sin contar y pasa al reconteo.'
+      : 'No se ponen en 0: quedan sin contar y pasan al reconteo.';
+  return `${cuantos} de esta hoja. ${destino}`;
 }
 
 /**

@@ -100,6 +100,20 @@ function elegirHoja(hojas: HojaConteo[]): HojaConteo | null {
 }
 
 /**
+ * Qué hoja tiene que cargar Contar: la que llega en la RUTA (elegida en Mis
+ * hojas) si viene, y si no la que ya tenía abierta.
+ *
+ * No alcanza con la del estado: al volver a Contar desde Mis hojas, la recarga
+ * del foco corre en el mismo render que trae el `hojaId` nuevo en la ruta,
+ * antes de que el efecto lo pase al estado. Con solo el estado cargaba la
+ * hoja anterior y la volvía a fijar encima de la elegida: tocar la #007 abría
+ * la #001 (teléfono, 2026-12-16).
+ */
+export function hojaAPedir(hojaIdDeLaRuta: string | undefined, hojaIdActivo: number | null): number | null {
+  return hojaIdDeLaRuta ? Number(hojaIdDeLaRuta) : hojaIdActivo;
+}
+
+/**
  * El aviso cuando la hoja abierta quedó vieja. Si cambió la ronda, dice de cuál
  * era y a cuál volver; si es la misma ronda (se reasignó a otra persona), lo
  * dice sin inventar un cierre de ronda que no pasó.

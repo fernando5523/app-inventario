@@ -31,7 +31,7 @@
  * conteo guardado sin su fila de cola, por ejemplo).
  */
 
-import { buscarHojaPorId, finalizarDominio, obtenerInventario, puedeEditar, puedeFinalizarDominio } from './_compartido';
+import { buscarHojaPorId, finalizarDominio, obtenerInventario, puedeEditar } from './_compartido';
 import { obtenerDb } from './_sqlite';
 import { aplicarResultadoEnvio, ordenarCola, estadoSyncDeHoja, type ItemCola, type ResultadoEnvio } from './sqlite-cola';
 import { catalogoApi } from './catalogo-api';
@@ -1209,21 +1209,11 @@ export const hojasSqlite: RepositorioHojas = {
 
     const actual = await hojaConEstadoLocal(hojaBase);
 
-    // DECISIÓN DEL CLIENTE (2026-09-11, reemplaza el relleno de fb2e224):
-    // un 0 es la afirmación de quien contó ("miré, no había"), no algo que
-    // el sistema decide por nadie. La UI ya bloquea el botón "Finalizar"
-    // hasta que todo tenga valor (puedeFinalizar()/76394fd) -- esta es la
-    // última barrera, mismo criterio y mismo motivo de mensaje que
-    // hojas.service.ts#finalizar en el backend: si algo llega hasta acá con
-    // productos sin contar, RECHAZA, no inventa.
-    const { puede, faltantes } = puedeFinalizarDominio(actual);
-    if (!puede && faltantes > 0) {
-      throw new Error(
-        `Todavía falta contar ${faltantes} producto${faltantes === 1 ? '' : 's'} de esta hoja. ` +
-          'Cada producto necesita un valor antes de finalizar -- si no había nada, se carga 0 a mano.',
-      );
-    }
-
+    // REGLA 2026-12-16 (pedido de Gilmer, reemplaza la del 2026-09-11): se
+    // finaliza aunque falten productos, y los que faltan NO se rellenan con
+    // 0 -- el 0 lo teclea la persona --: quedan sin conteo y pasan al
+    // reconteo. Por eso aca no se escribe ningun conteo: solo el estado y el
+    // item 'finalizar' de la cola.
     // finalizarDominio es pura y lanza si ya estaba finalizada — mismo
     // punto de no retorno que hojas-memoria.ts, no se relaja acá.
     const finalizada = finalizarDominio(actual);
