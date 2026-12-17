@@ -149,16 +149,14 @@ export type DestinoItem = 'cuadrado' | 'recontar' | 'sin_dato_erp';
  * descuento de sueldo de alguien. En la duda, se recuenta: cuesta un ítem más
  * en la ronda siguiente.
  *
- * DECISIÓN DEL CLIENTE (2026-09-05): ese `null` casi no aparece más, y no por
- * este dominio sino por `finalizar`. Al finalizar una hoja, cada producto sin
- * contar se registra con un Conteo en 0 EXPLÍCITO ("si no hay el producto, es
- * 0"; ver hojas.service.ts#finalizar y el adaptador móvil). Eso llega acá
- * como `[0]`, no como `[null]`: un conteo real que se trata como cualquier
- * otro (0 vs stock > 0 = diferencia → recontar; 0 vs stock 0 = cuadra). El
- * `null` que queda es solo lo que de verdad nadie miró -- un ítem que jamás
- * entró a una hoja finalizada. El 0 afirmado por quien cerró la hoja y el
- * cero automático prohibido son dos cosas distintas, y mantener esa
- * distinción es lo que hace esta función.
+ * REGLA DEL 16/12/2026 (pedido de Gilmer, confirmado por Fernando): una hoja
+ * se puede finalizar con productos sin contar, y `hojas.service.ts#finalizar`
+ * NO les registra nada (ni 0). Esos renglones llegan acá como `[null]` y van
+ * a recontar en la ronda siguiente, aunque el ERP diga 0. Un 0 que SÍ llega
+ * es el que tecleó una persona ("lo vi y no había") y se trata como
+ * cualquier conteo (0 vs stock > 0 = diferencia → recontar; 0 vs stock 0 =
+ * cuadra). El 0 afirmado por quien contó y el cero automático prohibido son
+ * dos cosas distintas, y mantener esa distinción es lo que hace esta función.
  */
 export function destinoTrasRonda(item: ItemDeRonda): DestinoItem {
   if (item.stockErp === null) return 'sin_dato_erp';

@@ -442,39 +442,6 @@ export async function guardarConteo(
     asignadoA2Id: hoja.asignadoA2Id,
   });
 
-  /**
-   * UNA HOJA FINALIZADA ES INMUTABLE. Decision del cliente: se corrige
-   * mientras no este finalizada, despues no.
-   *
-   * 409 y no 400 a proposito: el dato que mando el telefono NO esta mal --
-   * puede ser un conteo perfectamente valido que quedo en la cola offline y
-   * llego tarde, despues de que alguien finalizara la hoja. Es un CONFLICTO
-   * de estado, no un error de forma, y la app necesita distinguirlos para
-   * decidir que hacer con un conteo que ya tenia guardado local y el servidor
-   * rechaza (ver backend/README.md).
-   */
-  if (hoja.estado === 'finalizada') {
-    /**
-     * EL TEXTO CAMBIO PORQUE LA REGLA CAMBIO A MEDIAS.
-     *
-     * Decia "no se puede corregir el conteo" y eso ya es falso: el
-     * Coordinador y el Auditor SI pueden, por
-     * `PATCH /:id/conteos/:productoId/corregir`, con la hoja finalizada
-     * incluida (decision del cliente). Lo que sigue cerrado es ESTA puerta
-     * -- la de quien cuenta en la gondola --, y sigue cerrada por lo mismo de
-     * siempre: una hoja finalizada es un hecho declarado por quien la conto, y
-     * un conteo que llega tarde de la cola offline no puede reabrirla en
-     * silencio.
-     *
-     * Decir "no se puede" a secas mandaba a la persona equivocada a dar la
-     * vuelta larga: el mensaje ahora dice quien SI puede.
-     */
-    throw new Conflicto(
-      'La hoja ya está finalizada: quien contó no puede seguir cargando en ella. ' +
-        'Si hay un valor mal cargado, el Coordinador o el Auditor pueden corregirlo dejando el motivo.',
-    );
-  }
-
   const producto = await prisma.producto.findFirst({
     where: { id: productoId, hojaId },
     select: { id: true, empaques: { select: { nombre: true, factor: true } } },
@@ -507,24 +474,86 @@ export async function guardarConteo(
    * un delta. Corregir "me equivoque, era 1 caja no 2" no puede dejar
    * lineas viejas huerfanas.
    */
-  const [conteo] = await prisma.$transaction([
-    prisma.conteo.upsert({
+  /**
+   * UNA HOJA FINALIZADA ES INMUTABLE, y se comprueba EN LA ESCRITURA, no con
+   * la lectura de arriba: entre leer "no finalizada" y escribir, un
+   * `finalizar` puede colarse, y un `update` sin condicion reabria la hoja
+   * (volvia a `en_proceso`) con un conteo tardio adentro. El `updateMany`
+   * condicional toma el candado de la fila de la hoja: o este conteo entra
+   * antes que el `finalizar` (que lo vera al contar los sin conteo), o
+   * encuentra la hoja ya finalizada y no escribe nada.
+   */
+  const resultado = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.hojaConteo.updateMany({
+      where: { id: hojaId, estado: { not: 'finalizada' } },
+      data: { estado: estadoTrasContar(hoja.estado), sync: 'sincronizado' },
+    });
+    if (count === 0) {
+      /**
+       * EL REINTENTO IDENTICO NO ES UN CONFLICTO. La cola del telefono
+       * reintenta cuando no le llego la respuesta; si el conteo SI se guardo
+       * y despues la hoja se finalizo, ese reintento dice exactamente lo que
+       * ya esta guardado. Un 409 lo dejaria en `error` para siempre por algo
+       * que ya se cumplio (mismo criterio que `finalizar` dos veces). Se
+       * responde lo guardado, sin escribir. Un conteo DISTINTO si es un 409.
+       */
+      const guardado = await tx.conteo.findUnique({
+        where: { hojaId_productoId: { hojaId, productoId } },
+        include: { empaques: true },
+      });
+      if (guardado && esElMismoConteo(guardado, datosComunes, lineas)) return { conteo: guardado, estado: 'finalizada' as const };
+      /**
+       * EL TEXTO DICE QUIEN SI PUEDE: el Coordinador y el Auditor corrigen por
+       * `PATCH /:id/conteos/:productoId/corregir`, con la hoja finalizada
+       * incluida. Lo cerrado es ESTA puerta -- la de quien cuenta en la
+       * gondola: una hoja finalizada es un hecho declarado por quien la conto,
+       * y un conteo que llega tarde de la cola offline no puede reabrirla en
+       * silencio. 409 y no 400: el dato no esta mal formado, es un conflicto de
+       * estado, y la app necesita distinguirlos (ver backend/README.md).
+       */
+      throw new Conflicto(
+        'La hoja ya está finalizada: quien contó no puede seguir cargando en ella. ' +
+          'Si hay un valor mal cargado, el Coordinador o el Auditor pueden corregirlo dejando el motivo.',
+      );
+    }
+    const conteo = await tx.conteo.upsert({
       where: { hojaId_productoId: { hojaId, productoId } },
       create: { hojaId, productoId, ...datosComunes, empaques: { create: lineas } },
       update: { ...datosComunes, empaques: { deleteMany: {}, create: lineas } },
       include: { empaques: true },
-    }),
-    prisma.hojaConteo.update({
-      where: { id: hojaId },
-      data: { estado: estadoTrasContar(hoja.estado), sync: 'sincronizado' },
-    }),
-  ]);
+    });
+    return { conteo, estado: estadoTrasContar(hoja.estado) };
+  });
 
   return {
-    conteo: aConteoDto(conteo),
+    conteo: aConteoDto(resultado.conteo),
     total,
-    estadoHoja: estadoParaElFront(estadoTrasContar(hoja.estado)),
+    estadoHoja: estadoParaElFront(resultado.estado),
   };
+}
+
+/** Mismo valor que el ya guardado: sueltas, escaner, hora y las mismas lineas (sin importar el orden). */
+function esElMismoConteo(
+  guardado: {
+    sueltas: number;
+    confirmadoPorEscaner: boolean;
+    contadoEn: Date;
+    empaques: { empaqueNombre: string; cantidad: number }[];
+  },
+  nuevo: { sueltas: number; confirmadoPorEscaner: boolean; contadoEn: Date },
+  lineas: { empaqueNombre: string; cantidad: number }[],
+): boolean {
+  const clave = (ls: { empaqueNombre: string; cantidad: number }[]) =>
+    ls
+      .map((l) => `${l.empaqueNombre}\u0000${l.cantidad}`)
+      .sort()
+      .join('\n');
+  return (
+    guardado.sueltas === nuevo.sueltas &&
+    guardado.confirmadoPorEscaner === nuevo.confirmadoPorEscaner &&
+    guardado.contadoEn.getTime() === new Date(nuevo.contadoEn).getTime() &&
+    clave(guardado.empaques) === clave(lineas)
+  );
 }
 
 /**
@@ -557,44 +586,42 @@ export async function finalizar(actor: ColaboradorAutenticado, hojaId: number): 
 
   if (hoja.estado !== 'finalizada') {
     /**
-     * DECISIÓN DEL CLIENTE (2026-09-11), vuelta atrás de fb2e224: acá el
-     * servidor rellenaba con 0 cada producto sin contar al finalizar ("si
-     * no hay el producto, es 0"). Después el cliente decidió otra regla, en
-     * la app (76394fd): 'Finalizar' no aparece hasta que TODOS los
-     * productos tengan valor, porque un 0 significa "lo vi y no había", y
-     * eso lo tiene que decir la PERSONA, no el sistema. Un relleno
-     * automático es exactamente lo que esa regla prohíbe -- rellenar en
-     * silencio es afirmar en nombre de alguien que nunca miró ese renglón.
+     * SE FINALIZA AUNQUE FALTEN PRODUCTOS (pedido de Gilmer, confirmado por
+     * Fernando el 16/12/2026). Reemplaza la regla del 09/11-sep que
+     * rechazaba con 409 una hoja con productos sin valor.
      *
-     * Por eso ahora el servidor RECHAZA en vez de rellenar: así la regla
-     * vale aunque alguien llegue por otro camino que la pantalla de Contar
-     * (un cliente viejo, un script, la cola offline reintentando algo que
-     * quedó a medias). 409 y no 400: la hoja no está mal formada, está
-     * incompleta -- misma familia que "hoja finalizada" de más arriba, un
-     * conflicto de estado, no un error de la solicitud.
+     * Lo que NO cambia: el servidor no rellena nada. Un 0 significa "lo vi y
+     * no habia" y lo afirma la persona; el producto sin conteo queda sin
+     * conteo y, al cerrar la ronda, va a la siguiente
+     * (`dominio/ciclo-conteos.ts#destinoTrasRonda`: lo que ninguna ronda
+     * conto va a recontar, nunca se asume cero).
      *
-     * Sin transacción: ya no hay dos escrituras que mantener juntas (antes
-     * eran los 0 + el cambio de estado) -- que quedaban abajo era la ÚNICA
-     * razón para envolverlas.
+     * Cuantos quedaron sin contar va a la auditoria (`hoja.finalizada`): es
+     * lo que permite despues separar una hoja finalizada completa de una que
+     * se cerro con huecos, sin reconstruirlo desde los conteos.
      */
-    const sinContar = await prisma.producto.findMany({
-      where: { hojaId, conteos: { none: {} } },
-      select: { id: true },
-    });
-
-    if (sinContar.length > 0) {
-      // "Falta" impersonal, invariante: el sujeto de la oración no es
-      // "productos" (que concordaría con "faltan"), es "contar N productos"
-      // como bloque -- "falta contar 2 productos", no "faltan contar 2 productos".
-      throw new Conflicto(
-        `Todavía falta contar ${sinContar.length} producto${sinContar.length === 1 ? '' : 's'} de esta hoja. ` +
-          'Cada producto necesita un valor antes de finalizar -- si no había nada, se carga 0 a mano.',
+    await prisma.$transaction(async (tx) => {
+      // CONDICIONAL Y NO `update`: dos `finalizar` a la vez (la cola offline
+      // reintentando mientras llega el primero) pasarian los dos el chequeo de
+      // arriba. Solo el que cambia la fila cuenta y audita; el otro no escribe.
+      const { count } = await tx.hojaConteo.updateMany({
+        where: { id: hojaId, estado: { not: 'finalizada' } },
+        data: { estado: 'finalizada', sync: 'sincronizado' },
+      });
+      if (count === 0) return;
+      // Con `tx` y despues de cerrar la hoja: el numero auditado es el de la
+      // hoja ya inmutable, no uno leido antes de que entrara otro conteo.
+      const sinContar = await tx.producto.count({ where: { hojaId, conteos: { none: {} } } });
+      await registrarAuditoria(
+        {
+          actorId: actor.colaboradorId,
+          accion: 'hoja.finalizada',
+          entidad: 'hoja_conteo',
+          entidadId: hojaId,
+          detalle: { productosSinContar: sinContar },
+        },
+        tx,
       );
-    }
-
-    await prisma.hojaConteo.update({
-      where: { id: hojaId },
-      data: { estado: 'finalizada', sync: 'sincronizado' },
     });
   }
 
@@ -718,10 +745,11 @@ export async function corregirConteo(
    * es una correccion: seria CARGAR un conteo a nombre de nadie, sobre un
    * renglon que nunca nadie miro.
    *
-   * Es la misma regla que sostiene `finalizar` desde la decision del cliente
-   * de 2026-09-11: un 0 significa "lo vi y no habia" y lo tiene que afirmar la
-   * PERSONA que fue a la gondola, no el sistema ni quien corrige desde afuera.
-   * Si falta contar un renglon, se cuenta -- no se corrige.
+   * Un 0 significa "lo vi y no habia" y lo tiene que afirmar la PERSONA que
+   * fue a la gondola, no el sistema ni quien corrige desde afuera. Si falta
+   * contar un renglon, se cuenta -- no se corrige. Y si la hoja ya se
+   * finalizo con ese renglon vacio (permitido desde el 16/12/2026), pasa al
+   * reconteo al cerrar la ronda (ver `finalizar`).
    */
   const anterior = await prisma.conteo.findUnique({
     where: { hojaId_productoId: { hojaId, productoId } },
@@ -730,7 +758,8 @@ export async function corregirConteo(
   if (!anterior) {
     throw new Conflicto(
       'Ese producto todavía no tiene ningún conteo cargado: no hay nada que corregir. ' +
-        'Tiene que contarlo quien esté en la góndola -- un 0 también se carga a mano.',
+        'Tiene que contarlo quien esté en la góndola -- un 0 también se carga a mano. ' +
+        'Si la hoja ya se finalizó sin contarlo, pasa al reconteo al cerrar la ronda.',
     );
   }
 

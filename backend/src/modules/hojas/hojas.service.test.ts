@@ -15,9 +15,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * la factory corre. Esto la sube junto con el mock.
  */
 const prismaMock = vi.hoisted(() => ({
-  hojaConteo: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
-  producto: { findFirst: vi.fn(), findMany: vi.fn() },
-  conteo: { upsert: vi.fn(), createMany: vi.fn() },
+  hojaConteo: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findMany: vi.fn() },
+  producto: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
+  conteo: { upsert: vi.fn(), createMany: vi.fn(), findUnique: vi.fn() },
+  registroAuditoria: { create: vi.fn() },
   $transaction: vi.fn(),
 }));
 
@@ -54,7 +55,12 @@ beforeEach(() => {
   prismaMock.producto.findMany.mockResolvedValue([]);
   prismaMock.conteo.upsert.mockResolvedValue({ productoId: 51, ...CONTEO });
   prismaMock.conteo.createMany.mockResolvedValue({ count: 0 });
-  prismaMock.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops));
+  prismaMock.$transaction.mockImplementation(async (arg: unknown) =>
+    typeof arg === 'function' ? (arg as (tx: typeof prismaMock) => unknown)(prismaMock) : Promise.all(arg as unknown[]),
+  );
+  // La hoja no estaba finalizada: la escritura condicional cambia una fila.
+  prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 1 });
+  prismaMock.conteo.findUnique.mockResolvedValue(null);
 });
 
 describe('idempotencia: la cola offline reintenta y no puede duplicar', () => {
@@ -103,12 +109,19 @@ describe('idempotencia: la cola offline reintenta y no puede duplicar', () => {
     await expect(finalizar(CONTADOR, 7)).resolves.toMatchObject({ estado: 'finalizada' });
     // Ya estaba finalizada: no se vuelve a escribir.
     expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
+    expect(prismaMock.hojaConteo.updateMany).not.toHaveBeenCalled();
   });
 });
 
 describe('una hoja finalizada es inmutable', () => {
-  it('rechaza el conteo con 409, no con 400', async () => {
+  /** La escritura condicional no encuentra la hoja abierta: ya estaba finalizada. */
+  function yaFinalizada(): void {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('finalizada'));
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 0 });
+  }
+
+  it('rechaza el conteo con 409, no con 400', async () => {
+    yaFinalizada();
 
     const error = await guardarConteo(CONTADOR, 7, 51, CONTEO).catch((e) => e);
 
@@ -121,24 +134,80 @@ describe('una hoja finalizada es inmutable', () => {
   });
 
   it('y no escribe NADA cuando rechaza', async () => {
-    prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('finalizada'));
+    yaFinalizada();
 
     await guardarConteo(CONTADOR, 7, 51, CONTEO).catch(() => undefined);
 
     expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
     expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
-    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('la escritura es condicional: solo toca la hoja si NO está finalizada', async () => {
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('pendiente'));
+
+    await guardarConteo(CONTADOR, 7, 51, CONTEO);
+
+    expect(prismaMock.hojaConteo.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, estado: { not: 'finalizada' } },
+      data: { estado: 'en_proceso', sync: 'sincronizado' },
+    });
+  });
+
+  it('carrera: leyó "en proceso" pero un finalizar entró antes de escribir -> 409, no reabre la hoja', async () => {
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hoja('en_proceso'));
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 0 });
+
+    const error = await guardarConteo(CONTADOR, 7, 51, CONTEO).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Conflicto);
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('el reintento IDÉNTICO de la cola sobre la hoja ya finalizada responde lo guardado, sin escribir', async () => {
+    yaFinalizada();
+    // Lo guardado es el mismo conteo, con las lineas en otro orden.
+    prismaMock.conteo.findUnique.mockResolvedValue({
+      productoId: 51,
+      sueltas: 5,
+      confirmadoPorEscaner: true,
+      contadoEn: new Date('2026-09-03T10:00:00.000Z'),
+      empaques: [{ empaqueNombre: 'Plancha', cantidad: 2 }],
+    });
+
+    const r = await guardarConteo(CONTADOR, 7, 51, CONTEO);
+
+    expect(r.estadoHoja).toBe('finalizada');
+    expect(r.total).toBe(2 * 24 + 5);
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('un conteo DISTINTO al guardado sobre la hoja finalizada sigue siendo 409', async () => {
+    yaFinalizada();
+    prismaMock.conteo.findUnique.mockResolvedValue({
+      productoId: 51,
+      sueltas: 4,
+      confirmadoPorEscaner: true,
+      contadoEn: new Date('2026-09-03T10:00:00.000Z'),
+      empaques: [{ empaqueNombre: 'Plancha', cantidad: 2 }],
+    });
+
+    const error = await guardarConteo(CONTADOR, 7, 51, CONTEO).catch((e) => e);
+
+    expect(error).toBeInstanceOf(Conflicto);
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
   });
 });
 
-describe('finalizar RECHAZA si quedan productos sin contar (decisión del cliente 2026-09-11): nada de rellenar con 0', () => {
-  // Vuelta atrás de la decisión de fb2e224 ("si no hay el producto, es 0"):
-  // el cliente decidió después (76394fd, en la app) que 'Finalizar' no
-  // aparece hasta que TODOS los productos tengan valor, porque un 0
-  // significa "lo vi y no había", y eso lo tiene que decir la persona, no
-  // el sistema. Esta suite es la contracara en el servidor: la regla vale
-  // aunque alguien llegue por otro camino que la pantalla, así que ACÁ
-  // también se rechaza, nunca se rellena.
+describe('finalizar con productos sin contar (pedido de Gilmer, 16/12/2026): se finaliza y NO se rellena con 0', () => {
+  // Reemplaza la regla del 09/11-sep (rechazar con 409). Lo que no cambia:
+  // el servidor nunca inventa un conteo; lo que nadie conto pasa al reconteo
+  // al cerrar la ronda (destinoTrasRonda).
+  beforeEach(() => {
+    // Transaccion interactiva: corre el callback con el mismo mock.
+    prismaMock.$transaction.mockImplementation(async (fn: (tx: typeof prismaMock) => unknown) => fn(prismaMock));
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 1 });
+  });
+
   function hojaEnProceso() {
     return {
       ...hoja('en_proceso'),
@@ -155,64 +224,50 @@ describe('finalizar RECHAZA si quedan productos sin contar (decisión del client
     };
   }
 
-  it('hoja de 3 productos con 1 contado: rechaza con Conflicto (409), no con 400 ni 500', async () => {
+  it('hoja de 3 productos con 1 contado: finaliza (no rechaza) y no crea ningún conteo', async () => {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    // El producto 51 ya tiene conteo; 52 y 53 no. `finalizar` los busca con
-    // `where: { hojaId, conteos: { none: {} } }` -- este mock representa ESE
-    // resultado, los dos renglones vacíos.
-    prismaMock.producto.findMany.mockResolvedValue([{ id: 52 }, { id: 53 }]);
+    // `where: { hojaId, conteos: { none: {} } }`: los dos renglones vacíos.
+    prismaMock.producto.count.mockResolvedValue(2);
 
-    const error = await finalizar(CONTADOR, 7).catch((e) => e);
+    await expect(finalizar(CONTADOR, 7)).resolves.toBeDefined();
 
-    expect(error).toBeInstanceOf(Conflicto);
-    // 409, no 400: la hoja no está mal formada, está incompleta -- un
-    // conflicto de estado, la misma familia que la hoja finalizada de
-    // arriba, no un error de la solicitud.
-    expect(error.status).toBe(409);
-  });
-
-  it('el mensaje dice CUÁNTOS productos faltan por contar', async () => {
-    prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    prismaMock.producto.findMany.mockResolvedValue([{ id: 52 }, { id: 53 }]);
-
-    const error = await finalizar(CONTADOR, 7).catch((e) => e);
-
-    expect(error.message).toContain('2');
-    expect(error.message.toLowerCase()).toMatch(/falta.*contar/);
-  });
-
-  it('con 1 solo producto sin contar, el mensaje va en singular', async () => {
-    prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    prismaMock.producto.findMany.mockResolvedValue([{ id: 52 }]);
-
-    const error = await finalizar(CONTADOR, 7).catch((e) => e);
-
-    expect(error.message).not.toMatch(/1 productos/);
-    expect(error.message).toMatch(/1 producto\b/);
-  });
-
-  it('rechazada: NO escribe nada -- ni un Conteo en 0, ni el cambio de estado', async () => {
-    prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    prismaMock.producto.findMany.mockResolvedValue([{ id: 52 }, { id: 53 }]);
-
-    await finalizar(CONTADOR, 7).catch(() => undefined);
-
-    // Nunca más se rellena con 0 -- esta llamada no debería existir en
-    // absoluto en el flujo de `finalizar` de acá en más.
+    expect(prismaMock.hojaConteo.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, estado: { not: 'finalizada' } },
+      data: { estado: 'finalizada', sync: 'sincronizado' },
+    });
     expect(prismaMock.conteo.createMany).not.toHaveBeenCalled();
-    expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
+    expect(prismaMock.conteo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('la auditoría hoja.finalizada dice cuántos productos quedaron sin contar', async () => {
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
+    prismaMock.producto.count.mockResolvedValue(2);
+
+    await finalizar(CONTADOR, 7);
+
+    expect(prismaMock.registroAuditoria.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        accion: 'hoja.finalizada',
+        entidad: 'hoja_conteo',
+        entidadId: 7,
+        detalle: { productosSinContar: 2 },
+      }),
+    });
   });
 
   it('con todo contado: finaliza de verdad, sin inventar ningún Conteo', async () => {
     prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
-    prismaMock.producto.findMany.mockResolvedValue([]);
+    prismaMock.producto.count.mockResolvedValue(0);
 
     await finalizar(CONTADOR, 7);
 
     expect(prismaMock.conteo.createMany).not.toHaveBeenCalled();
-    expect(prismaMock.hojaConteo.update).toHaveBeenCalledWith({
-      where: { id: 7 },
+    expect(prismaMock.hojaConteo.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, estado: { not: 'finalizada' } },
       data: { estado: 'finalizada', sync: 'sincronizado' },
+    });
+    expect(prismaMock.registroAuditoria.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ detalle: { productosSinContar: 0 } }),
     });
   });
 
@@ -227,9 +282,20 @@ describe('finalizar RECHAZA si quedan productos sin contar (decisión del client
     // la cola offline lo reintenta y un 409 acá dejaría el item trabado en
     // error para siempre por algo que ya se cumplió.
     await expect(finalizar(CONTADOR, 7)).resolves.toMatchObject({ estado: 'finalizada' });
-    expect(prismaMock.producto.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.producto.count).not.toHaveBeenCalled();
     expect(prismaMock.conteo.createMany).not.toHaveBeenCalled();
-    expect(prismaMock.hojaConteo.update).not.toHaveBeenCalled();
+    expect(prismaMock.hojaConteo.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('dos finalizar a la vez: solo el que cambia la fila cuenta y audita', async () => {
+    // Los dos leyeron la hoja sin finalizar; el otro ya la cerró antes que este.
+    prismaMock.hojaConteo.findUnique.mockResolvedValue(hojaEnProceso());
+    prismaMock.hojaConteo.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(finalizar(CONTADOR, 7)).resolves.toBeDefined();
+
+    expect(prismaMock.producto.count).not.toHaveBeenCalled();
+    expect(prismaMock.registroAuditoria.create).not.toHaveBeenCalled();
   });
 });
 

@@ -457,15 +457,13 @@ export interface CierreDeRondaDto {
  *      `historial.permisos.ts#validarPuedeLacrar` con `todoSincronizado`,
  *      y por la misma razón.
  *
- * Sobre los renglones sin contar de una hoja finalizada (DECISIÓN DEL
- * CLIENTE, 2026-09-05): `hojas.service.ts#finalizar` ya NO los deja "sin
- * contar" -- registra un Conteo en 0 EXPLÍCITO por cada uno ("si no hay el
- * producto, es 0"). Este cierre no hace nada especial con ellos: los trata
- * como cualquier conteo real (0 vs stock > 0 = diferencia → recontar; 0 vs
- * stock 0 = cuadra; ver `dominio/ciclo-conteos.ts#destinoTrasRonda`). Antes
- * de esa decisión llegaban como `null` y el cierre los mandaba a recontar por
- * ausencia de dato; ahora llegan como el 0 que afirmó quien finalizó la hoja,
- * y el destino lo decide el número contra el ERP, no la falta de conteo.
+ * Sobre los renglones sin contar de una hoja finalizada (REGLA DEL
+ * 16/12/2026, pedido de Gilmer): `hojas.service.ts#finalizar` deja
+ * finalizar una hoja con productos sin contar y NO les registra nada (ni 0).
+ * Llegan acá sin conteo (`null`) y el cierre los manda a recontar en la
+ * ronda siguiente, aunque el ERP diga 0 (ver
+ * `dominio/ciclo-conteos.ts#destinoTrasRonda`). Un 0 que sí existe lo tecleó
+ * una persona y se juzga como cualquier conteo contra el ERP.
  *
  * Todo va en transacción: si la creación de las hojas nuevas fallara a
  * mitad, quedaría una ronda 2 incompleta que nadie sabría interpretar; si
